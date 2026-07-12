@@ -289,6 +289,8 @@ class CMakeBuild(build_ext):
             f"-DTRITON_CACHE_PATH={get_triton_cache_path()}",
             f"-DTRITON_VERSION={TRITON_VERSION}",
         ]
+        if MCPU_ONLY:
+            cmake_args.append("-DTRITON_MCPU_ONLY=ON")
         if lit_dir is not None:
             cmake_args.append("-DLLVM_EXTERNAL_LIT=" + lit_dir)
         cmake_args.extend(thirdparty_cmake_args)
@@ -336,6 +338,7 @@ class CMakeBuild(build_ext):
         # environment variables we will pass through to cmake
         passthrough_args = [
             "TRITON_BUILD_PROTON",
+            "TRITON_BUILD_UT",
             "TRITON_BUILD_WITH_CCACHE",
             "TRITON_PARALLEL_LINK_JOBS",
             "TRITON_OFFLINE_BUILD",
@@ -375,7 +378,14 @@ class CMakeBuild(build_ext):
         subprocess.check_call(["cmake", "--build", ".", "--target", "mlir-doc"], cwd=cmake_dir)
 
 
-backends = [*BackendInstaller.copy(["nvidia", "amd"]), *BackendInstaller.copy_externals()]
+MCPU_ONLY = check_env_flag("TRITON_MCPU_ONLY")
+external_backends = BackendInstaller.copy_externals()
+if MCPU_ONLY:
+    if [backend.name for backend in external_backends] != ["mcpu"]:
+        raise RuntimeError("TRITON_MCPU_ONLY requires TRITON_PLUGIN_DIRS to name only the mcpu backend")
+    backends = external_backends
+else:
+    backends = [*BackendInstaller.copy(["nvidia", "amd"]), *external_backends]
 
 
 def get_package_dirs():
@@ -398,6 +408,8 @@ def get_package_dirs():
             # Install the contents of each backend's `tools` directory into
             # `triton.tools.extra`.
             for x in os.listdir(backend.tools_dir):
+                if not os.path.isdir(os.path.join(backend.tools_dir, x)):
+                    continue
                 yield (f"triton.tools.extra.{x}", os.path.join(backend.tools_dir, x))
 
     if check_env_flag("TRITON_BUILD_PROTON", "ON"):  # Default ON
@@ -421,6 +433,8 @@ def get_packages():
             # Install the contents of each backend's `tools` directory into
             # `triton.tools.extra`.
             for x in os.listdir(backend.tools_dir):
+                if not os.path.isdir(os.path.join(backend.tools_dir, x)):
+                    continue
                 yield f"triton.tools.extra.{x}"
 
     if check_env_flag("TRITON_BUILD_PROTON", "ON"):  # Default ON
@@ -450,6 +464,8 @@ def add_link_to_backends(external_only):
             extra_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "python", "triton", "tools", "extra"))
             for x in os.listdir(backend.tools_dir):
                 src_dir = os.path.join(backend.tools_dir, x)
+                if not os.path.isdir(src_dir):
+                    continue
                 install_dir = os.path.join(extra_dir, x)
                 update_symlink(install_dir, src_dir)
 

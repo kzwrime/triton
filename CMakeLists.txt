@@ -7,6 +7,12 @@ if(POLICY CMP0116)
 endif()
 
 project(triton CXX C)
+
+# External backends must be usable both from this source tree and from the
+# repository superbuild.  Do not make them infer Triton's location from the
+# outer project's CMAKE_SOURCE_DIR.
+set(TRITON_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+set(TRITON_BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}")
 include(CTest)
 include(GNUInstallDirs)
 
@@ -24,6 +30,7 @@ option(TRITON_BUILD_UT "Build C++ Triton Unit Tests" ON)
 option(TRITON_BUILD_WITH_CCACHE "Build with ccache (if available)" ON)
 option(TRITON_OFFLINE_BUILD "Build without downloading dependencies" OFF)
 option(TRITON_EXT_ENABLED "Build with default visibility for Triton+LLVM symbol exposure to plugin extensions" OFF)
+option(TRITON_MCPU_ONLY "Build only the integrated MCPU product" OFF)
 set(TRITON_CODEGEN_BACKENDS "" CACHE STRING "Enable different codegen backends")
 set(TRITON_VERSION "" CACHE STRING "Triton version string (passed from setup.py)")
 
@@ -31,6 +38,29 @@ set(TRITON_CACHE_PATH "" CACHE PATH "Path to triton cache")
 set(TRITON_LLVM_SYSTEM_SUFFIX "" CACHE STRING "Path to LLVM system suffix")
 set(LLVM_SYSPATH "" CACHE PATH "Path to system LLVM installation")
 set(JSON_SYSPATH "" CACHE PATH "Path to system nlohmann/json headers")
+
+if(TRITON_MCPU_ONLY AND NOT TARGET ProtonIR)
+  add_library(ProtonIR INTERFACE)
+endif()
+
+# Some common Triton libraries retain optional GPU backend names in their
+# public link interface. Keep those names as empty CMake targets when neither
+# backend is selected, so an MCPU-only host does not turn them into -l flags.
+if(TRITON_MCPU_ONLY AND NOT "nvidia" IN_LIST TRITON_CODEGEN_BACKENDS)
+  foreach(OPTIONAL_TARGET NVGPUIR NVWSIR NVWSTransforms
+                          TritonNVIDIAGPUToLLVM)
+    if(NOT TARGET ${OPTIONAL_TARGET})
+      add_library(${OPTIONAL_TARGET} INTERFACE)
+    endif()
+  endforeach()
+endif()
+if(TRITON_MCPU_ONLY AND NOT "amd" IN_LIST TRITON_CODEGEN_BACKENDS)
+  foreach(OPTIONAL_TARGET TritonAMDGPUToLLVM TritonAMDGPUTestAnalysis)
+    if(NOT TARGET ${OPTIONAL_TARGET})
+      add_library(${OPTIONAL_TARGET} INTERFACE)
+    endif()
+  endforeach()
+endif()
 set(TRITON_PTXAS_PATH "" CACHE FILEPATH "Path override for ptxas")
 set(TRITON_PTXAS_BLACKWELL_PATH "" CACHE FILEPATH "Path override for ptxas-blackwell")
 set(TRITON_CUOBJDUMP_PATH "" CACHE FILEPATH "Path override for cuobjdump")
@@ -315,6 +345,9 @@ if(TRITON_BUILD_PYTHON_MODULE)
   include_directories(${PYTHON_SRC_PATH})
 
   # Python Interpreter is used to run lit tests
+  # nanobind requires the unversioned package to have been discovered first.
+  # Keep Python3 below for Triton's existing target names.
+  find_package(Python REQUIRED COMPONENTS Interpreter Development)
   find_package(Python3 REQUIRED COMPONENTS Development.Module Interpreter)
   # nanobind expects find_package(Python) which sets Python::Module target
   # and Python_* variables. Triton uses find_package(Python3) instead.
@@ -332,6 +365,37 @@ if(TRITON_BUILD_PYTHON_MODULE)
   nanobind_build_library(nanobind-static)
   target_link_libraries(nanobind-static PRIVATE Python3::Module)
 
+  # Shared Triton IR/transform libraries include generated declarations from
+  # both GPU dialect families even when their codegen backends are disabled.
+  # Generate only those headers; do not compile or link either backend.
+  if(TRITON_MCPU_ONLY)
+    if(NOT "nvidia" IN_LIST TRITON_CODEGEN_BACKENDS)
+    add_subdirectory(third_party/nvidia/include)
+    add_subdirectory(third_party/nvidia/hopper/include)
+    include_directories(third_party/nvidia/include)
+    include_directories(${CMAKE_CURRENT_BINARY_DIR}/third_party/nvidia/include)
+    endif()
+    if(NOT "amd" IN_LIST TRITON_CODEGEN_BACKENDS)
+    add_subdirectory(third_party/amd/include)
+    include_directories(third_party/amd/include)
+    include_directories(${CMAKE_CURRENT_BINARY_DIR}/third_party/amd/include)
+    endif()
+    add_custom_target(TritonDisabledGPUBackendHeaders DEPENDS
+    NVGPUTableGen
+    NVGPUAttrDefsIncGen
+    NVGPUConversionPassIncGen
+    NVWSTableGen
+    NVWSAttrDefsIncGen
+    NVWSTransformsIncGen
+    NVHopperTransformsIncGen
+    TritonAMDGPUTableGen
+    TritonAMDGPUAttrDefsIncGen
+    TritonAMDGPUConversionPassIncGen
+    TritonAMDGPUTransformsIncGen
+    TritonNVIDIAGPUConversionPassIncGen)
+    add_dependencies(TritonGPUTransforms TritonDisabledGPUBackendHeaders)
+  endif()
+
   foreach(CODEGEN_BACKEND ${TRITON_CODEGEN_BACKENDS})
     add_subdirectory(third_party/${CODEGEN_BACKEND})
   endforeach()
@@ -339,9 +403,13 @@ if(TRITON_BUILD_PYTHON_MODULE)
   if (TRITON_BUILD_PROTON)
     add_subdirectory(third_party/proton)
   endif()
-  # We always build proton dialect
-  list(APPEND TRITON_PLUGIN_NAMES "proton")
-  add_subdirectory(third_party/proton/Dialect)
+  if(NOT TRITON_MCPU_ONLY)
+    # Standard Triton hosts always build the proton dialect.
+    list(APPEND TRITON_PLUGIN_NAMES "proton")
+    add_subdirectory(third_party/proton/Dialect)
+    add_dependencies(ProtonAMDGPUToLLVM TritonDisabledGPUBackendHeaders)
+    add_dependencies(ProtonNVIDIAGPUToLLVM TritonDisabledGPUBackendHeaders)
+  endif()
 
   if (DEFINED TRITON_PLUGIN_DIRS)
     foreach(PLUGIN_DIR ${TRITON_PLUGIN_DIRS})
@@ -362,9 +430,26 @@ if(TRITON_BUILD_PYTHON_MODULE)
 
   get_property(triton_libs GLOBAL PROPERTY TRITON_LIBS)
   get_property(triton_plugins GLOBAL PROPERTY TRITON_PLUGINS)
+  if(TRITON_MCPU_ONLY)
+    set(TRITON_PRODUCT_LIBRARIES
+      TritonIR
+      TritonGPUIR
+      TritonNvidiaGPUIR
+      TritonInstrumentIR
+      GluonIR
+      TritonTransforms
+      TritonTools
+      MCPUIR
+      MCPUTransforms
+      MCPURegistration
+      MCPUTritonIRSupport
+      ${triton_plugins})
+  else()
+    set(TRITON_PRODUCT_LIBRARIES ${triton_libs} ${triton_plugins})
+  endif()
+
   set(TRITON_LIBRARIES
-    ${triton_libs}
-    ${triton_plugins}
+    ${TRITON_PRODUCT_LIBRARIES}
 
     # mlir
     MLIRNVVMDialect
@@ -377,6 +462,8 @@ if(TRITON_BUILD_PYTHON_MODULE)
     MLIRLLVMDialect
     MLIRSupport
     MLIRTargetLLVMIRExport
+    MLIRBuiltinToLLVMIRTranslation
+    MLIRLLVMToLLVMIRTranslation
     MLIRMathToLLVM
     MLIRROCDLToLLVMIRTranslation
     MLIRGPUDialect
@@ -387,13 +474,17 @@ if(TRITON_BUILD_PYTHON_MODULE)
 
     # LLVM
     LLVMPasses
-    LLVMNVPTXCodeGen
-    LLVMAMDGPUCodeGen
-    LLVMAMDGPUAsmParser
+    LLVMPlugins
 
     Python3::Module
     nanobind-static
   )
+  if(NOT TRITON_MCPU_ONLY)
+    list(APPEND TRITON_LIBRARIES
+      LLVMNVPTXCodeGen
+      LLVMAMDGPUCodeGen
+      LLVMAMDGPUAsmParser)
+  endif()
 
   # Define triton library
   string(JOIN "," TRITON_BACKENDS_TUPLE ${TRITON_CODEGEN_BACKENDS})
@@ -406,15 +497,21 @@ if(TRITON_BUILD_PYTHON_MODULE)
 
   set(TRITON_BACKENDS_TUPLE "(${TRITON_BACKENDS_TUPLE})")
   add_compile_definitions(TRITON_BACKENDS_TUPLE=${TRITON_BACKENDS_TUPLE})
-  add_library(triton SHARED ${PYTHON_SRC_PATH}/main.cc
-                  ${PYTHON_SRC_PATH}/ir.cc
-                  ${PYTHON_SRC_PATH}/gluon_ir.cc
-                  ${CMAKE_CURRENT_SOURCE_DIR}/python/triton/experimental/gsan/src/gsan_testing.cc
-                  ${PYTHON_SRC_PATH}/linear_layout.cc
-                  ${PYTHON_SRC_PATH}/passes.cc
-                  ${PYTHON_SRC_PATH}/interpreter.cc
-                  ${PYTHON_SRC_PATH}/llvm.cc
-                  ${PYTHON_SRC_PATH}/specialize.cc)
+  set(TRITON_PYTHON_SOURCES
+      ${PYTHON_SRC_PATH}/main.cc
+      ${PYTHON_SRC_PATH}/ir.cc
+      ${PYTHON_SRC_PATH}/interpreter.cc
+      ${PYTHON_SRC_PATH}/linear_layout.cc
+      ${PYTHON_SRC_PATH}/llvm.cc
+      ${PYTHON_SRC_PATH}/specialize.cc)
+  if(NOT TRITON_MCPU_ONLY)
+    list(APPEND TRITON_PYTHON_SOURCES
+      ${PYTHON_SRC_PATH}/gluon_ir.cc
+      ${CMAKE_CURRENT_SOURCE_DIR}/python/triton/experimental/gsan/src/gsan_testing.cc
+      ${PYTHON_SRC_PATH}/passes.cc)
+  endif()
+  add_library(triton SHARED ${TRITON_PYTHON_SOURCES})
+  add_dependencies(triton TritonDisabledGPUBackendHeaders)
 
   # Link triton with its dependencies
   target_link_libraries(triton PRIVATE ${TRITON_LIBRARIES})
@@ -497,7 +594,9 @@ find_package(Threads REQUIRED)
 
 add_subdirectory(third_party/f2reduce)
 add_subdirectory(bin)
-add_subdirectory(test)
+if(NOT TRITON_MCPU_ONLY)
+  add_subdirectory(test)
+endif()
 
 if(TRITON_BUILD_UT)
   add_subdirectory(unittest)

@@ -1,4 +1,18 @@
+#ifdef TRITON_MCPU_INTEGRATED
+#include "mcpu/Registration.h"
+#include "mlir/InitAllDialects.h"
+#include "mlir/InitAllPasses.h"
+#include "triton/Dialect/Triton/IR/Dialect.h"
+
+static void registerTritonDialects(mlir::DialectRegistry &registry) {
+  mlir::registerAllDialects(registry);
+  mlir::registerAllPasses();
+  registry.insert<mlir::triton::TritonDialect>();
+  mlir::mcpu::registerMCPUCompiler(registry);
+}
+#else
 #include "./RegisterTritonDialects.h"
+#endif
 
 #include "mlir/Tools/mlir-opt/MlirOptMain.h"
 

@@ -1,24 +1,50 @@
 get_property(triton_libs GLOBAL PROPERTY TRITON_LIBS)
 
 add_executable(triton-opt triton-opt.cpp)
+if(TARGET TritonDisabledGPUBackendHeaders)
+  add_dependencies(triton-opt TritonDisabledGPUBackendHeaders)
+endif()
 
 target_compile_options(triton-opt PRIVATE ${TRITON_DISABLE_EH_RTTI_FLAGS})
-target_link_libraries(triton-opt PRIVATE
-  ${triton_libs}
-  # tests
-  TritonTestAnalysis
-  TritonTestDialect
-  TritonAMDGPUTestAnalysis
-  TritonTestProton
-  # MLIR core
-  MLIROptLib
-  MLIRPass
-  MLIRRegisterAllDialects
-  MLIRRegisterAllPasses
-  MLIRTransforms
-)
+if(TRITON_MCPU_INTEGRATED)
+  target_compile_definitions(triton-opt PRIVATE TRITON_MCPU_INTEGRATED=1)
+  target_include_directories(triton-opt PRIVATE
+    ${TRITON_MCPU_SOURCE_DIR}/include
+    ${TRITON_MCPU_BINARY_DIR}/include)
+  target_link_libraries(triton-opt PRIVATE
+    MCPUIR
+    MCPUTransforms
+    MCPURegistration
+    TritonIR
+    MLIROptLib
+    MLIRPass
+    MLIRRegisterAllDialects
+    MLIRRegisterAllPasses
+    MLIRTransforms)
+else()
+  target_link_libraries(triton-opt PRIVATE
+    ${triton_libs}
+    # tests
+    TritonTestAnalysis
+    TritonTestDialect
+    TritonAMDGPUTestAnalysis
+    TritonTestProton
+    # MLIR core
+    MLIROptLib
+    MLIRPass
+    MLIRRegisterAllDialects
+    MLIRRegisterAllPasses
+    MLIRTransforms)
+endif()
 
 mlir_check_all_link_libraries(triton-opt)
+
+# The MCPU distribution exposes triton-opt as its only MLIR command-line
+# frontend.  The remaining upstream developer tools pull in GPU conversion
+# and test-only libraries and are not part of this product.
+if(TRITON_MCPU_ONLY)
+  return()
+endif()
 
 add_executable(triton-reduce triton-reduce.cpp)
 mlir_check_all_link_libraries(triton-reduce)

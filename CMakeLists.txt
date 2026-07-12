@@ -164,7 +164,10 @@ execute_process(
 )
 include("${TRITON_THIRD_PARTY_CMAKE_VARS_FILE}")
 
-if(TRITON_BUILD_PYTHON_MODULE)
+if(TRITON_BUILD_PYTHON_MODULE AND NOT TRITON_MCPU_ONLY)
+  # MCPU builds do not include a GPU codegen backend, so they need only the
+  # LLVM and JSON dependencies resolved above.  In particular, do not invoke
+  # the NVIDIA helper: it downloads CUDA tools into the source tree.
   set_property(
     DIRECTORY
     APPEND

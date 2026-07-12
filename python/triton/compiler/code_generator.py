@@ -1648,15 +1648,23 @@ class CodeGenerator(ast.NodeVisitor):
 
         return ret
 
-    from ..experimental.gluon import language as ttgl
     statically_implemented_functions: Dict[object, Callable[[ast.Call], Any]] = {
         language.core.static_assert: execute_static_assert,
         language.core.static_print: static_executor(print),
-        ttgl.static_assert: execute_static_assert,
-        ttgl.static_print: static_executor(print),
         int: static_executor(int),
         len: static_executor(len),
     }
+    # Gluon is optional for the native MCPU product.  Import it only when its
+    # frontend binding is present; ordinary Triton kernels do not use it.
+    try:
+        from ..experimental.gluon import language as ttgl
+    except ImportError:
+        ttgl = None
+    if ttgl is not None:
+        statically_implemented_functions.update({
+            ttgl.static_assert: execute_static_assert,
+            ttgl.static_print: static_executor(print),
+        })
 
 
 def ast_to_ttir(fn, src, context, options, codegen_fns, module_map, module=None):

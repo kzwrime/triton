@@ -509,11 +509,13 @@ if(TRITON_BUILD_PYTHON_MODULE)
       ${PYTHON_SRC_PATH}/specialize.cc)
   if(NOT TRITON_MCPU_ONLY)
     list(APPEND TRITON_PYTHON_SOURCES
-      ${PYTHON_SRC_PATH}/gluon_ir.cc
       ${CMAKE_CURRENT_SOURCE_DIR}/python/triton/experimental/gsan/src/gsan_testing.cc
       ${PYTHON_SRC_PATH}/passes.cc)
   endif()
   add_library(triton SHARED ${TRITON_PYTHON_SOURCES})
+  if(TRITON_MCPU_ONLY)
+    target_compile_definitions(triton PRIVATE TRITON_MCPU_ONLY=1)
+  endif()
   add_dependencies(triton TritonDisabledGPUBackendHeaders)
 
   # Link triton with its dependencies
